@@ -1204,6 +1204,125 @@ function applyEffectTemplate(args) {
 // --- End of Function Definitions ---
 
 // --- Bridge test function to verify communication and effects application ---
+function setSelectedOpacity(args) {
+    var comp = app.project.activeItem;
+    if (!(comp instanceof CompItem)) {
+        return JSON.stringify({ status: "error", message: "No active composition" });
+    }
+    var fromValue = (args && args.fromValue !== undefined) ? args.fromValue : 100;
+    var toValue   = (args && args.toValue   !== undefined) ? args.toValue   : 50;
+    var modified = [];
+    var skipped  = [];
+    for (var i = 1; i <= comp.numLayers; i++) {
+        var layer = comp.layer(i);
+        if (!layer.selected) continue;
+        var opacityProp = layer.property("Transform").property("Opacity");
+        if (opacityProp.numKeys > 0) {
+            for (var k = 1; k <= opacityProp.numKeys; k++) {
+                if (opacityProp.keyValue(k) === fromValue) {
+                    opacityProp.setValueAtKey(k, toValue);
+                    modified.push({ layer: layer.name, keyframe: k, time: opacityProp.keyTime(k) });
+                }
+            }
+        } else {
+            if (opacityProp.value === fromValue) {
+                opacityProp.setValue(toValue);
+                modified.push({ layer: layer.name, keyframe: null });
+            } else {
+                skipped.push({ layer: layer.name, currentOpacity: opacityProp.value });
+            }
+        }
+    }
+    return JSON.stringify({ status: "success", modified: modified, skipped: skipped, count: modified.length });
+}
+
+function getEffectProperties(args) {
+    try {
+        var compIndex = args.compIndex;
+        var compName = args.compName || "";
+        var layerIndex = args.layerIndex || 1;
+        var effectIndex = args.effectIndex || 1;
+        var comp = null;
+        if (compIndex) {
+            comp = app.project.item(compIndex);
+        } else {
+            for (var i = 1; i <= app.project.numItems; i++) {
+                var item = app.project.item(i);
+                if (item instanceof CompItem && item.name === compName) { comp = item; break; }
+            }
+        }
+        if (!comp) {
+            if (app.project.activeItem instanceof CompItem) { comp = app.project.activeItem; }
+            else { throw new Error("No composition found"); }
+        }
+        var layer = comp.layer(layerIndex);
+        if (!layer) throw new Error("Layer not found at index " + layerIndex);
+        var effect = layer.property("Effects").property(effectIndex);
+        if (!effect) throw new Error("Effect not found at index " + effectIndex);
+        function enumProps(propGroup, depth) {
+            var res = [];
+            if (depth > 4) return res;
+            for (var pi = 1; pi <= propGroup.numProperties; pi++) {
+                try {
+                    var prop = propGroup.property(pi);
+                    var info = {
+                        index: pi,
+                        name: prop.name,
+                        matchName: prop.matchName || "",
+                        canExpr: prop.canSetExpression || false,
+                        canKey: prop.canVaryOverTime || false
+                    };
+                    try { if (prop.numProperties > 0) { info.sub = enumProps(prop, depth + 1); } } catch(e2) {}
+                    res.push(info);
+                } catch(e) { res.push({ index: pi, error: e.toString() }); }
+            }
+            return res;
+        }
+        return JSON.stringify({
+            status: "success",
+            effect: { name: effect.name, matchName: effect.matchName, index: effectIndex, props: enumProps(effect, 0) }
+        }, null, 2);
+    } catch (error) {
+        return JSON.stringify({ status: "error", message: error.toString() }, null, 2);
+    }
+}
+
+function setEffectPropertyDeep(args) {
+    try {
+        var compIndex = args.compIndex || 1;
+        var layerIndex = args.layerIndex || 1;
+        var effectIndex = args.effectIndex || 1;
+        var propertyPath = args.propertyPath; // array of names or indices
+        var expressionString = args.expression;
+        var value = args.value;
+        var comp = app.project.item(compIndex);
+        if (!comp || !(comp instanceof CompItem)) throw new Error("Composition not found at index " + compIndex);
+        var layer = comp.layer(layerIndex);
+        if (!layer) throw new Error("Layer not found at index " + layerIndex);
+        var effect = layer.property("Effects").property(effectIndex);
+        if (!effect) throw new Error("Effect not found at index " + effectIndex);
+        var current = effect;
+        if (propertyPath && propertyPath.length > 0) {
+            for (var pi = 0; pi < propertyPath.length; pi++) {
+                current = current.property(propertyPath[pi]);
+                if (!current) throw new Error("Property not found at path step " + pi + ": " + propertyPath[pi]);
+            }
+        }
+        if (expressionString !== undefined && expressionString !== null) {
+            if (!current.canSetExpression) throw new Error("Property does not support expressions: " + current.name);
+            current.expression = expressionString;
+            return JSON.stringify({ status: "success", action: "expression", property: current.name, expression: expressionString });
+        } else if (value !== undefined && value !== null) {
+            current.setValue(value);
+            return JSON.stringify({ status: "success", action: "value", property: current.name, value: value });
+        } else {
+            throw new Error("Provide either 'expression' or 'value'");
+        }
+    } catch (error) {
+        return JSON.stringify({ status: "error", message: error.toString() }, null, 2);
+    }
+}
+
 function bridgeTestEffects(args) {
     try {
         var compIndex = (args && args.compIndex) ? args.compIndex : 1;
@@ -1495,6 +1614,25 @@ function getLayerInfo() {
 }
 
 // Execute command
+// --- runScriptFile: execute an arbitrary ExtendScript file and return its result ---
+// The script file may either return a value from $.evalFile or write its own result;
+// the evaluated result (if any) is JSON-stringified back to the MCP client.
+function runScriptFile(args) {
+    try {
+        if (!args || !args.path) throw new Error("Missing 'path' argument");
+        var f = new File(args.path);
+        if (!f.exists) throw new Error("Script file not found: " + args.path);
+        var evalResult = $.evalFile(f);
+        var payload;
+        if (typeof evalResult === "string") { payload = evalResult; }
+        else if (evalResult === undefined || evalResult === null) { payload = JSON.stringify({ status: "success", message: "Script executed (no return value)" }); }
+        else { payload = JSON.stringify({ status: "success", result: evalResult + "" }); }
+        return payload;
+    } catch (error) {
+        return JSON.stringify({ status: "error", message: error.toString(), line: error.line }, null, 2);
+    }
+}
+
 function executeCommand(command, args) {
     var result = "";
 
@@ -1594,6 +1732,26 @@ function executeCommand(command, args) {
                 logToPanel("Calling setLayerMask function...");
                 result = setLayerMask(args);
                 logToPanel("Returned from setLayerMask.");
+                break;
+            case "setSelectedOpacity":
+                logToPanel("Calling setSelectedOpacity function...");
+                result = setSelectedOpacity(args);
+                logToPanel("Returned from setSelectedOpacity.");
+                break;
+            case "getEffectProperties":
+                logToPanel("Calling getEffectProperties function...");
+                result = getEffectProperties(args);
+                logToPanel("Returned from getEffectProperties.");
+                break;
+            case "setEffectPropertyDeep":
+                logToPanel("Calling setEffectPropertyDeep function...");
+                result = setEffectPropertyDeep(args);
+                logToPanel("Returned from setEffectPropertyDeep.");
+                break;
+            case "runScriptFile":
+                logToPanel("Calling runScriptFile: " + (args && args.path ? args.path : "?"));
+                result = runScriptFile(args);
+                logToPanel("Returned from runScriptFile.");
                 break;
             default:
                 result = JSON.stringify({ error: "Unknown command: " + command });

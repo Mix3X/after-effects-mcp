@@ -190,7 +190,11 @@ server.tool(
       "setCompositionProperties",
       "duplicateLayer",
       "deleteLayer",
-      "setLayerMask"
+      "setLayerMask",
+      "setSelectedOpacity",
+      "getEffectProperties",
+      "setEffectPropertyDeep",
+      "runScriptFile"
     ];
     
     if (!allowedScripts.includes(script)) {

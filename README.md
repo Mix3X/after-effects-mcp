@@ -11,6 +11,14 @@
   <img width="380" height="200" src="https://glama.ai/mcp/servers/@Dakkshin/after-effects-mcp/badge" alt="mcp-after-effects MCP server" />
 </a>
 
+> **Note (fork):** this fork extends the upstream project ([Dakkshin/after-effects-mcp](https://github.com/Dakkshin/after-effects-mcp)) with additional bridge commands, all callable through the `run-script` tool:
+> - `setSelectedOpacity` — batch-modify opacity values/keyframes on selected layers
+> - `getEffectProperties` — introspect every property (name, matchName, value, keyframes) of a layer's effects
+> - `setEffectPropertyDeep` — set any nested effect property by matchName
+> - `runScriptFile` — execute an arbitrary ExtendScript (.jsx) file inside the running After Effects instance and return its result (escape hatch when no dedicated command exists)
+>
+> After updating the bridge script, re-install it (`npm run install-bridge`) or copy `src/scripts/mcp-bridge-auto.jsx` over your active bridge copy, then close and reopen the "MCP Bridge Auto" panel in After Effects.
+
 ## Table of Contents
 - [Features](#features)
   - [Core Composition Features](#core-composition-features)
