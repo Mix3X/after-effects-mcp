@@ -16,6 +16,25 @@
 > - `getEffectProperties` — introspect every property (name, matchName, value, keyframes) of a layer's effects
 > - `setEffectPropertyDeep` — set any nested effect property by matchName
 > - `runScriptFile` — execute an arbitrary ExtendScript (.jsx) file inside the running After Effects instance and return its result (escape hatch when no dedicated command exists)
+> - `runExtendScript` — same escape hatch, but takes **inline code** as well as a file path, wraps the whole execution in one undo group, and returns the value of the last expression as JSON. Also exposed as its own tool, `run-extendscript`, so it does not have to go through `run-script`.
+>
+> **Why an escape hatch is necessary.** The typed commands cannot import footage,
+> add a footage or composition layer, precompose, set a track matte, or save the
+> project. Any real project build needs all five. Rather than grow a dozen narrow
+> commands that will always lag behind, `runExtendScript` hands over the full
+> After Effects scripting API — the same trust model as the Cinema 4D bridge's
+> Python execution. It runs whatever it is given, with After Effects' own file
+> access: fine for a local single-user setup, not something to expose to an
+> untrusted caller.
+>
+> Do not call `alert()` from injected code: the bridge panel polls on a timer and
+> a modal dialog freezes it until someone clicks.
+>
+> **Installer.** `install-bridge.js` only looked for After Effects in the default
+> folder of the system drive, and gave up otherwise — Creative Cloud lets you
+> install on any drive. It now also honours an explicit `AE_PATH` override and,
+> failing that, scans every drive for `<drive>:\Adobe\...` and
+> `<drive>:\Program Files\Adobe\...`, preferring the newest version found.
 >
 > After updating the bridge script, re-install it (`npm run install-bridge`) or copy `src/scripts/mcp-bridge-auto.jsx` over your active bridge copy, then close and reopen the "MCP Bridge Auto" panel in After Effects.
 

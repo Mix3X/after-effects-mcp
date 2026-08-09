@@ -32,18 +32,58 @@ const possiblePaths = isMac
       'C:\\Program Files\\Adobe\\Adobe After Effects 2021'
     ];
 
-// Find valid After Effects installation
-let afterEffectsPath = null;
-for (const testPath of possiblePaths) {
-  if (fs.existsSync(testPath)) {
-    afterEffectsPath = testPath;
-    break;
+// Find valid After Effects installation.
+//
+// The hard-coded list above only covers a default install on the system drive.
+// After Effects is very often installed elsewhere - Creative Cloud lets you
+// pick any drive - so fall back to two further strategies before giving up:
+// an explicit override, then the same folder layout on every other drive.
+function findAfterEffects() {
+  // 1. explicit override, e.g. AE_PATH="L:\Adobe\Adobe After Effects 2026"
+  if (process.env.AE_PATH && fs.existsSync(process.env.AE_PATH)) {
+    return process.env.AE_PATH;
   }
+
+  // 2. the usual suspects
+  for (const testPath of possiblePaths) {
+    if (fs.existsSync(testPath)) return testPath;
+  }
+
+  if (isMac) return null;
+
+  // 3. same layout on any other drive, newest version first
+  const roots = [];
+  for (let c = 'A'.charCodeAt(0); c <= 'Z'.charCodeAt(0); c++) {
+    const drive = String.fromCharCode(c) + ':\\';
+    for (const sub of ['Adobe', path.join('Program Files', 'Adobe')]) {
+      const dir = path.join(drive, sub);
+      try {
+        if (fs.existsSync(dir)) roots.push(dir);
+      } catch { /* drive not ready */ }
+    }
+  }
+
+  const found = [];
+  for (const root of roots) {
+    let entries;
+    try { entries = fs.readdirSync(root); } catch { continue; }
+    for (const name of entries) {
+      if (!/^Adobe After Effects/i.test(name)) continue;
+      const full = path.join(root, name);
+      if (fs.existsSync(path.join(full, 'Support Files'))) found.push(full);
+    }
+  }
+  found.sort().reverse();          // "2026" before "2025"
+  return found[0] || null;
 }
+
+const afterEffectsPath = findAfterEffects();
 
 if (!afterEffectsPath) {
   console.error('Error: Could not find After Effects installation.');
-  console.error('Please manually copy the bridge script to your After Effects ScriptUI Panels folder.');
+  console.error('Set AE_PATH to your installation folder and run again, e.g.');
+  console.error('  AE_PATH="L:\\Adobe\\Adobe After Effects 2026" node install-bridge.js');
+  console.error('Or copy the bridge script manually.');
   console.error('Source: build/scripts/mcp-bridge-auto.jsx');
   if (isMac) {
     console.error('Target: /Applications/Adobe After Effects [VERSION]/Scripts/ScriptUI Panels/');

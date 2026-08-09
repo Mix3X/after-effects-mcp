@@ -1437,6 +1437,77 @@ var checkInterval = 2000;
 var isChecking = false;
 
 // Command file path - use Documents folder for reliable access
+/**
+ * Execute arbitrary ExtendScript inside After Effects.
+ *
+ * Why this exists
+ * ---------------
+ * The bridge exposes a fixed list of typed commands. That list cannot import
+ * footage, add a footage or composition layer, precompose, set a track matte,
+ * or save the project - so any real project build is impossible through it.
+ * Rather than grow a dozen narrow commands that will always lag behind what a
+ * project actually needs, this one command hands the caller the full AE
+ * scripting API, exactly like the Cinema 4D bridge does with Python.
+ *
+ * Two ways in:
+ *   args.code  a string of ExtendScript. The value of the last expression is
+ *              returned, so end with the value you want back.
+ *   args.file  the path of a .jsx on disk, run with $.evalFile.
+ *
+ * Everything runs inside a single undo group, so one Ctrl+Z reverts the whole
+ * operation.
+ *
+ * Do not call alert() from injected code: the panel polls on a timer and a
+ * modal dialog freezes it until someone clicks. Return a value instead.
+ */
+function runExtendScript(args) {
+    var undoName = (args && args.undoGroup) ? args.undoGroup : "MCP ExtendScript";
+    var opened = false;
+    try {
+        var code = (args && args.code) ? args.code : "";
+        var file = (args && args.file) ? args.file : "";
+        var out = null;
+
+        app.beginUndoGroup(undoName);
+        opened = true;
+
+        if (file) {
+            var f = new File(file);
+            if (!f.exists) throw new Error("script file not found: " + f.fsName);
+            out = $.evalFile(f);
+        } else if (code) {
+            out = eval(code);
+        } else {
+            throw new Error("neither 'code' nor 'file' was provided");
+        }
+
+        app.endUndoGroup();
+        opened = false;
+
+        // ExtendScript objects do not always survive JSON.stringify; fall back
+        // to their string form rather than losing the whole result.
+        var payload = null;
+        if (out !== undefined && out !== null) {
+            if (typeof out === "object") {
+                try { payload = JSON.parse(JSON.stringify(out)); }
+                catch (e1) { payload = String(out); }
+            } else {
+                payload = out;
+            }
+        }
+        return JSON.stringify({ status: "success", result: payload }, null, 2);
+
+    } catch (e) {
+        if (opened) { try { app.endUndoGroup(); } catch (e2) {} }
+        return JSON.stringify({
+            status: "error",
+            message: e.toString(),
+            line: (e.line !== undefined ? e.line : null),
+            fileName: (e.fileName !== undefined ? String(e.fileName) : null)
+        }, null, 2);
+    }
+}
+
 function getCommandFilePath() {
     var userFolder = Folder.myDocuments;
     var bridgeFolder = new Folder(userFolder.fsName + "/ae-mcp-bridge");
@@ -1752,6 +1823,11 @@ function executeCommand(command, args) {
                 logToPanel("Calling runScriptFile: " + (args && args.path ? args.path : "?"));
                 result = runScriptFile(args);
                 logToPanel("Returned from runScriptFile.");
+                break;
+            case "runExtendScript":
+                logToPanel("Calling runExtendScript function...");
+                result = runExtendScript(args);
+                logToPanel("Returned from runExtendScript.");
                 break;
             default:
                 result = JSON.stringify({ error: "Unknown command: " + command });
