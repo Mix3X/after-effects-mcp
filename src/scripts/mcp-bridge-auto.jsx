@@ -12,7 +12,57 @@
 
 // --- Function Definitions ---
 
-// --- createComposition (from createComposition.jsx) --- 
+// --- Shared resolution helpers ---
+// Resolve a composition from args.compIndex (project-panel index) or args.compName,
+// falling back to the active composition. Used by every script that previously
+// required a numeric compIndex with no fallback (applyEffect, setLayerKeyframe, etc).
+function findCompositionByArgs(args) {
+    args = args || {};
+    var compIndex = args.compIndex;
+    var compName = args.compName || "";
+    var comp = null;
+
+    if (compIndex !== undefined && compIndex !== null && compIndex !== "") {
+        var item = app.project.item(compIndex);
+        if (item instanceof CompItem) { comp = item; }
+    }
+    if (!comp && compName) {
+        for (var i = 1; i <= app.project.numItems; i++) {
+            var it = app.project.item(i);
+            if (it instanceof CompItem && it.name === compName) { comp = it; break; }
+        }
+    }
+    if (!comp && app.project.activeItem instanceof CompItem) {
+        comp = app.project.activeItem;
+    }
+    if (!comp) {
+        throw new Error("No composition found (compIndex: " + compIndex + ", compName: '" + compName + "') and no active composition");
+    }
+    return comp;
+}
+
+// Resolve a layer from args.layerIndex or args.layerName within the given comp.
+function findLayerByArgs(comp, args) {
+    args = args || {};
+    var layerIndex = args.layerIndex;
+    var layerName = args.layerName || "";
+    var layer = null;
+
+    if (layerIndex !== undefined && layerIndex !== null && layerIndex !== "") {
+        if (layerIndex > 0 && layerIndex <= comp.numLayers) { layer = comp.layer(layerIndex); }
+        else { throw new Error("Layer index out of bounds: " + layerIndex + " (composition '" + comp.name + "' has " + comp.numLayers + " layers)"); }
+    } else if (layerName) {
+        for (var j = 1; j <= comp.numLayers; j++) {
+            if (comp.layer(j).name === layerName) { layer = comp.layer(j); break; }
+        }
+    }
+    if (!layer) {
+        throw new Error("Layer not found: " + (layerName || "index " + layerIndex) + " in composition '" + comp.name + "'");
+    }
+    return layer;
+}
+
+// --- createComposition (from createComposition.jsx) ---
 function createComposition(args) {
     try {
         var name = args.name || "New Composition";
@@ -277,6 +327,81 @@ function deleteLayer(args) {
             status: "success",
             message: "Layer deleted successfully",
             deleted: { name: deletedName, index: deletedIndex }
+        }, null, 2);
+    } catch (error) {
+        return JSON.stringify({ status: "error", message: error.toString() }, null, 2);
+    }
+}
+
+// --- getMaskPathInfo: read a mask's path keyframes (or static value) ---
+// Returns each keyframe's time and vertices so a new organic shape can be
+// written back at the exact same times via setMaskPathKeyframe, without
+// disturbing the existing animation timing.
+function getMaskPathInfo(args) {
+    try {
+        args = args || {};
+        var comp = findCompositionByArgs(args);
+        var layer = findLayerByArgs(comp, args);
+        var maskIndex = args.maskIndex || 1;
+        var masksGroup = layer.property("Masks");
+        if (!masksGroup || maskIndex > masksGroup.numProperties) {
+            throw new Error("Mask index out of bounds: " + maskIndex + " (layer '" + layer.name + "' has " + (masksGroup ? masksGroup.numProperties : 0) + " mask(s))");
+        }
+        var mask = masksGroup.property(maskIndex);
+        var pathProp = mask.property("Mask Path");
+        var numKeys = pathProp.numKeys;
+        var keyframes = [];
+        if (numKeys > 0) {
+            for (var k = 1; k <= numKeys; k++) {
+                var shp = pathProp.keyValue(k);
+                keyframes.push({ time: pathProp.keyTime(k), closed: shp.closed, vertices: shp.vertices });
+            }
+        } else {
+            var shp2 = pathProp.value;
+            keyframes.push({ time: null, closed: shp2.closed, vertices: shp2.vertices });
+        }
+        return JSON.stringify({
+            status: "success",
+            layer: { name: layer.name, index: layer.index },
+            mask: { name: mask.name, index: maskIndex, numKeys: numKeys, keyframes: keyframes }
+        }, null, 2);
+    } catch (error) {
+        return JSON.stringify({ status: "error", message: error.toString() }, null, 2);
+    }
+}
+
+// --- setMaskPathKeyframe: write one mask-path keyframe at an exact time ---
+// Uses setValueAtTime, which adds/updates only the keyframe at that time and
+// leaves every other existing keyframe on the property untouched.
+function setMaskPathKeyframe(args) {
+    try {
+        args = args || {};
+        var comp = findCompositionByArgs(args);
+        var layer = findLayerByArgs(comp, args);
+        var maskIndex = args.maskIndex || 1;
+        var time = args.time;
+        var vertices = args.vertices;
+        var closed = (args.closed === undefined || args.closed === null) ? true : !!args.closed;
+        if (time === undefined || time === null) { throw new Error("Missing 'time' (seconds)."); }
+        if (!vertices || vertices.length < 3) { throw new Error("Provide 'vertices': an array of [x,y] points, at least 3."); }
+
+        var masksGroup = layer.property("Masks");
+        if (!masksGroup || maskIndex > masksGroup.numProperties) {
+            throw new Error("Mask index out of bounds: " + maskIndex + " (layer '" + layer.name + "' has " + (masksGroup ? masksGroup.numProperties : 0) + " mask(s))");
+        }
+        var mask = masksGroup.property(maskIndex);
+        var pathProp = mask.property("Mask Path");
+
+        var shp = new Shape();
+        shp.vertices = vertices;
+        shp.closed = closed;
+        pathProp.setValueAtTime(time, shp);
+
+        return JSON.stringify({
+            status: "success",
+            message: "Mask path keyframe set at " + time + "s",
+            layer: { name: layer.name, index: layer.index },
+            mask: { index: maskIndex, time: time, numKeys: pathProp.numKeys }
         }, null, 2);
     } catch (error) {
         return JSON.stringify({ status: "error", message: error.toString() }, null, 2);
@@ -742,25 +867,19 @@ function batchSetLayerProperties(args) {
 
 /**
  * Sets a keyframe for a specific property on a layer.
- * Indices are 1-based for After Effects collections.
- * @param {number} compIndex - The index of the composition (1-based).
- * @param {number} layerIndex - The index of the layer within the composition (1-based).
- * @param {string} propertyName - The name of the property (e.g., "Position", "Scale", "Rotation", "Opacity").
- * @param {number} timeInSeconds - The time (in seconds) for the keyframe.
- * @param {any} value - The value for the keyframe (e.g., [x, y] for Position, [w, h] for Scale, angle for Rotation, percentage for Opacity).
+ * Accepts an args object: { compIndex | compName, layerIndex | layerName,
+ * propertyName, timeInSeconds, value }. Falls back to the active composition
+ * when neither compIndex nor compName is given.
  * @returns {string} JSON string indicating success or error.
  */
-function setLayerKeyframe(compIndex, layerIndex, propertyName, timeInSeconds, value) {
+function setLayerKeyframe(args) {
+    args = args || {};
+    var propertyName = args.propertyName;
+    var timeInSeconds = args.timeInSeconds;
+    var value = args.value;
     try {
-        // Use 1-based indices as per After Effects API
-        var comp = app.project.items[compIndex];
-        if (!comp || !(comp instanceof CompItem)) {
-            return JSON.stringify({ success: false, message: "Composition not found at index " + compIndex });
-        }
-        var layer = comp.layers[layerIndex];
-        if (!layer) {
-            return JSON.stringify({ success: false, message: "Layer not found at index " + layerIndex + " in composition '" + comp.name + "'"});
-        }
+        var comp = findCompositionByArgs(args);
+        var layer = findLayerByArgs(comp, args);
 
         var transformGroup = layer.property("Transform");
         if (!transformGroup) {
@@ -804,53 +923,65 @@ function setLayerKeyframe(compIndex, layerIndex, propertyName, timeInSeconds, va
 
 /**
  * Sets an expression for a specific property on a layer.
- * @param {number} compIndex - The index of the composition (1-based).
- * @param {number} layerIndex - The index of the layer within the composition (1-based).
- * @param {string} propertyName - The name of the property (e.g., "Position", "Scale", "Rotation", "Opacity").
- * @param {string} expressionString - The JavaScript expression string. Use "" to remove expression.
+ * Accepts an args object: { compIndex | compName, layerIndex | layerName,
+ * propertyName, expressionString, maskIndex }. Use expressionString: "" to
+ * remove an expression. Falls back to the active composition when neither
+ * compIndex nor compName is given. When maskIndex is given, propertyName is
+ * resolved on that mask (e.g. "Mask Path", "Mask Feather", "Mask Opacity",
+ * "Mask Expansion") instead of the layer's Transform/Effects/Text groups.
  * @returns {string} JSON string indicating success or error.
  */
-function setLayerExpression(compIndex, layerIndex, propertyName, expressionString) {
+function setLayerExpression(args) {
+    args = args || {};
+    var propertyName = args.propertyName;
+    var expressionString = args.expressionString;
     try {
-         // Adjust indices to be 0-based for ExtendScript arrays
-        var comp = app.project.items[compIndex];
-         if (!comp || !(comp instanceof CompItem)) {
-            return JSON.stringify({ success: false, message: "Composition not found at index " + compIndex });
-        }
-        var layer = comp.layers[layerIndex];
-         if (!layer) {
-            return JSON.stringify({ success: false, message: "Layer not found at index " + layerIndex + " in composition '" + comp.name + "'"});
-        }
+        var comp = findCompositionByArgs(args);
+        var layer = findLayerByArgs(comp, args);
 
-        var transformGroup = layer.property("Transform");
-         if (!transformGroup) {
-             // Allow expressions on non-transformable layers if property exists elsewhere
-             // return JSON.stringify({ success: false, message: "Transform properties not found for layer '" + layer.name + "' (type: " + layer.matchName + ")." });
-        }
+        var property = null;
 
-        var property = transformGroup ? transformGroup.property(propertyName) : null;
-         if (!property) {
-            // Check other common property groups if not in Transform
-             if (layer.property("Effects") && layer.property("Effects").property(propertyName)) {
-                 property = layer.property("Effects").property(propertyName);
-             } else if (layer.property("Text") && layer.property("Text").property(propertyName)) {
-                 property = layer.property("Text").property(propertyName);
-             }
-
-            // Search inside individual effects for sub-properties
-            if (!property && layer.property("Effects")) {
-                var effects = layer.property("Effects");
-                for (var ei = 1; ei <= effects.numProperties; ei++) {
-                    var eff = effects.property(ei);
-                    try {
-                        var subProp = eff.property(propertyName);
-                        if (subProp) { property = subProp; break; }
-                    } catch (e2) {}
-                }
+        if (args.maskIndex !== undefined && args.maskIndex !== null) {
+            var masksGroup = layer.property("Masks");
+            if (!masksGroup || args.maskIndex < 1 || args.maskIndex > masksGroup.numProperties) {
+                return JSON.stringify({ success: false, message: "Mask index out of bounds: " + args.maskIndex + " (layer '" + layer.name + "' has " + (masksGroup ? masksGroup.numProperties : 0) + " mask(s))." });
+            }
+            var maskGroup = masksGroup.property(args.maskIndex);
+            property = maskGroup.property(propertyName);
+            if (!property) {
+                return JSON.stringify({ success: false, message: "Property '" + propertyName + "' not found on mask " + args.maskIndex + " ('" + maskGroup.name + "') of layer '" + layer.name + "'." });
+            }
+        } else {
+            var transformGroup = layer.property("Transform");
+             if (!transformGroup) {
+                 // Allow expressions on non-transformable layers if property exists elsewhere
+                 // return JSON.stringify({ success: false, message: "Transform properties not found for layer '" + layer.name + "' (type: " + layer.matchName + ")." });
             }
 
-            if (!property) {
-                 return JSON.stringify({ success: false, message: "Property '" + propertyName + "' not found on layer '" + layer.name + "'." });
+            property = transformGroup ? transformGroup.property(propertyName) : null;
+             if (!property) {
+                // Check other common property groups if not in Transform
+                 if (layer.property("Effects") && layer.property("Effects").property(propertyName)) {
+                     property = layer.property("Effects").property(propertyName);
+                 } else if (layer.property("Text") && layer.property("Text").property(propertyName)) {
+                     property = layer.property("Text").property(propertyName);
+                 }
+
+                // Search inside individual effects for sub-properties
+                if (!property && layer.property("Effects")) {
+                    var effects = layer.property("Effects");
+                    for (var ei = 1; ei <= effects.numProperties; ei++) {
+                        var eff = effects.property(ei);
+                        try {
+                            var subProp = eff.property(propertyName);
+                            if (subProp) { property = subProp; break; }
+                        } catch (e2) {}
+                    }
+                }
+
+                if (!property) {
+                     return JSON.stringify({ success: false, message: "Property '" + propertyName + "' not found on layer '" + layer.name + "'." });
+                }
             }
         }
 
@@ -871,30 +1002,22 @@ function setLayerExpression(compIndex, layerIndex, propertyName, expressionStrin
 function applyEffect(args) {
     try {
         // Extract parameters
-        var compIndex = args.compIndex || 1; // Default to first comp
-        var layerIndex = args.layerIndex || 1; // Default to first layer
         var effectName = args.effectName; // Name of the effect to apply
         var effectMatchName = args.effectMatchName; // After Effects internal name (more reliable)
         var effectCategory = args.effectCategory || ""; // Optional category for filtering
         var presetPath = args.presetPath; // Optional path to an effect preset
         var effectSettings = args.effectSettings || {}; // Optional effect parameters
-        
+
         if (!effectName && !effectMatchName && !presetPath) {
             throw new Error("You must specify either effectName, effectMatchName, or presetPath");
         }
-        
-        // Find the composition by index
-        var comp = app.project.item(compIndex);
-        if (!comp || !(comp instanceof CompItem)) {
-            throw new Error("Composition not found at index " + compIndex);
-        }
-        
-        // Find the layer by index
-        var layer = comp.layer(layerIndex);
-        if (!layer) {
-            throw new Error("Layer not found at index " + layerIndex + " in composition '" + comp.name + "'");
-        }
-        
+
+        // Resolve composition: compIndex, else compName, else the active composition.
+        var comp = findCompositionByArgs(args);
+        // Resolve layer: layerIndex, else layerName. Defaults to layer 1 only when neither given.
+        var hasLayerRef = (args.layerIndex !== undefined && args.layerIndex !== null && args.layerIndex !== "") || !!args.layerName;
+        var layer = hasLayerRef ? findLayerByArgs(comp, args) : comp.layer(1);
+
         var effectResult;
         
         // Apply preset if a path is provided
@@ -946,11 +1069,10 @@ function applyEffect(args) {
             effect: effectResult,
             layer: {
                 name: layer.name,
-                index: layerIndex
+                index: layer.index
             },
             composition: {
-                name: comp.name,
-                index: compIndex
+                name: comp.name
             }
         }, null, 2);
     } catch (error) {
@@ -1006,27 +1128,19 @@ function applyEffectSettings(effect, settings) {
 function applyEffectTemplate(args) {
     try {
         // Extract parameters
-        var compIndex = args.compIndex || 1; // Default to first comp
-        var layerIndex = args.layerIndex || 1; // Default to first layer
         var templateName = args.templateName; // Name of the template to apply
         var customSettings = args.customSettings || {}; // Optional customizations
-        
+
         if (!templateName) {
             throw new Error("You must specify a templateName");
         }
-        
-        // Find the composition by index
-        var comp = app.project.item(compIndex);
-        if (!comp || !(comp instanceof CompItem)) {
-            throw new Error("Composition not found at index " + compIndex);
-        }
-        
-        // Find the layer by index
-        var layer = comp.layer(layerIndex);
-        if (!layer) {
-            throw new Error("Layer not found at index " + layerIndex + " in composition '" + comp.name + "'");
-        }
-        
+
+        // Resolve composition: compIndex, else compName, else the active composition.
+        var comp = findCompositionByArgs(args);
+        // Resolve layer: layerIndex, else layerName. Defaults to layer 1 only when neither given.
+        var hasLayerRef = (args.layerIndex !== undefined && args.layerIndex !== null && args.layerIndex !== "") || !!args.layerName;
+        var layer = hasLayerRef ? findLayerByArgs(comp, args) : comp.layer(1);
+
         // Template definitions
         var templates = {
             // Blur effects
@@ -1186,11 +1300,10 @@ function applyEffectTemplate(args) {
             appliedEffects: appliedEffects,
             layer: {
                 name: layer.name,
-                index: layerIndex
+                index: layer.index
             },
             composition: {
-                name: comp.name,
-                index: compIndex
+                name: comp.name
             }
         }, null, 2);
     } catch (error) {
@@ -1238,25 +1351,11 @@ function setSelectedOpacity(args) {
 
 function getEffectProperties(args) {
     try {
-        var compIndex = args.compIndex;
-        var compName = args.compName || "";
-        var layerIndex = args.layerIndex || 1;
+        args = args || {};
         var effectIndex = args.effectIndex || 1;
-        var comp = null;
-        if (compIndex) {
-            comp = app.project.item(compIndex);
-        } else {
-            for (var i = 1; i <= app.project.numItems; i++) {
-                var item = app.project.item(i);
-                if (item instanceof CompItem && item.name === compName) { comp = item; break; }
-            }
-        }
-        if (!comp) {
-            if (app.project.activeItem instanceof CompItem) { comp = app.project.activeItem; }
-            else { throw new Error("No composition found"); }
-        }
-        var layer = comp.layer(layerIndex);
-        if (!layer) throw new Error("Layer not found at index " + layerIndex);
+        var comp = findCompositionByArgs(args);
+        var hasLayerRef = (args.layerIndex !== undefined && args.layerIndex !== null && args.layerIndex !== "") || !!args.layerName;
+        var layer = hasLayerRef ? findLayerByArgs(comp, args) : comp.layer(1);
         var effect = layer.property("Effects").property(effectIndex);
         if (!effect) throw new Error("Effect not found at index " + effectIndex);
         function enumProps(propGroup, depth) {
@@ -1289,16 +1388,14 @@ function getEffectProperties(args) {
 
 function setEffectPropertyDeep(args) {
     try {
-        var compIndex = args.compIndex || 1;
-        var layerIndex = args.layerIndex || 1;
+        args = args || {};
         var effectIndex = args.effectIndex || 1;
         var propertyPath = args.propertyPath; // array of names or indices
         var expressionString = args.expression;
         var value = args.value;
-        var comp = app.project.item(compIndex);
-        if (!comp || !(comp instanceof CompItem)) throw new Error("Composition not found at index " + compIndex);
-        var layer = comp.layer(layerIndex);
-        if (!layer) throw new Error("Layer not found at index " + layerIndex);
+        var comp = findCompositionByArgs(args);
+        var hasLayerRef = (args.layerIndex !== undefined && args.layerIndex !== null && args.layerIndex !== "") || !!args.layerName;
+        var layer = hasLayerRef ? findLayerByArgs(comp, args) : comp.layer(1);
         var effect = layer.property("Effects").property(effectIndex);
         if (!effect) throw new Error("Effect not found at index " + effectIndex);
         var current = effect;
@@ -1325,21 +1422,25 @@ function setEffectPropertyDeep(args) {
 
 function bridgeTestEffects(args) {
     try {
-        var compIndex = (args && args.compIndex) ? args.compIndex : 1;
-        var layerIndex = (args && args.layerIndex) ? args.layerIndex : 1;
+        args = args || {};
 
-        // Apply a light Gaussian Blur
+        // Apply a light Gaussian Blur (compIndex/compName/layerIndex/layerName
+        // all fall back to the active composition / layer 1 when omitted).
         var blurRes = JSON.parse(applyEffect({
-            compIndex: compIndex,
-            layerIndex: layerIndex,
+            compIndex: args.compIndex,
+            compName: args.compName,
+            layerIndex: args.layerIndex,
+            layerName: args.layerName,
             effectMatchName: "ADBE Gaussian Blur 2",
             effectSettings: { "Blurriness": 5 }
         }));
 
         // Apply a simple drop shadow via template
         var shadowRes = JSON.parse(applyEffectTemplate({
-            compIndex: compIndex,
-            layerIndex: layerIndex,
+            compIndex: args.compIndex,
+            compName: args.compName,
+            layerIndex: args.layerIndex,
+            layerName: args.layerName,
             templateName: "drop-shadow"
         }));
 
@@ -1579,21 +1680,22 @@ function listCompositions() {
     return JSON.stringify(result, null, 2);
 }
 
-function getLayerInfo() {
-    var project = app.project;
-    var result = {
-        layers: []
-    };
-    
-    // Get the active composition
-    var activeComp = null;
-    if (app.project.activeItem instanceof CompItem) {
-        activeComp = app.project.activeItem;
-    } else {
-        return JSON.stringify({ error: "No active composition" }, null, 2);
+function getLayerInfo(args) {
+    args = args || {};
+    var result = { layers: [] };
+
+    // Resolve the target composition: compIndex, else compName, else the
+    // active composition. Previously this ignored args entirely and only
+    // ever looked at app.project.activeItem.
+    var activeComp;
+    try {
+        activeComp = findCompositionByArgs(args);
+    } catch (e) {
+        return JSON.stringify({ error: e.toString() }, null, 2);
     }
-    
-    // Loop through layers in the active composition
+    result.composition = { name: activeComp.name, numLayers: activeComp.numLayers };
+
+    // Loop through layers in the resolved composition
     for (var i = 1; i <= activeComp.numLayers; i++) {
         var layer = activeComp.layer(i);
         var layerInfo = {
@@ -1603,13 +1705,16 @@ function getLayerInfo() {
             locked: layer.locked,
             threeDLayer: layer.threeDLayer,
             position: layer.property("Position").value,
+            scale: layer.property("Scale").value,
+            rotation: layer.threeDLayer ? layer.property("Z Rotation").value : layer.property("Rotation").value,
+            opacity: layer.property("Opacity").value,
             inPoint: layer.inPoint,
             outPoint: layer.outPoint
         };
-        
+
         result.layers.push(layerInfo);
     }
-    
+
     return JSON.stringify(result, null, 2);
 }
 
@@ -1651,7 +1756,7 @@ function executeCommand(command, args) {
                 result = listCompositions();
                 break;
             case "getLayerInfo":
-                result = getLayerInfo();
+                result = getLayerInfo(args);
                 break;
             case "createComposition":
                 logToPanel("Calling createComposition function...");
@@ -1680,12 +1785,12 @@ function executeCommand(command, args) {
                 break;
             case "setLayerKeyframe":
                 logToPanel("Calling setLayerKeyframe function...");
-                result = setLayerKeyframe(args.compIndex, args.layerIndex, args.propertyName, args.timeInSeconds, args.value);
+                result = setLayerKeyframe(args);
                 logToPanel("Returned from setLayerKeyframe.");
                 break;
             case "setLayerExpression":
                 logToPanel("Calling setLayerExpression function...");
-                result = setLayerExpression(args.compIndex, args.layerIndex, args.propertyName, args.expressionString);
+                result = setLayerExpression(args);
                 logToPanel("Returned from setLayerExpression.");
                 break;
             case "applyEffect":
@@ -1732,6 +1837,16 @@ function executeCommand(command, args) {
                 logToPanel("Calling setLayerMask function...");
                 result = setLayerMask(args);
                 logToPanel("Returned from setLayerMask.");
+                break;
+            case "getMaskPathInfo":
+                logToPanel("Calling getMaskPathInfo function...");
+                result = getMaskPathInfo(args);
+                logToPanel("Returned from getMaskPathInfo.");
+                break;
+            case "setMaskPathKeyframe":
+                logToPanel("Calling setMaskPathKeyframe function...");
+                result = setMaskPathKeyframe(args);
+                logToPanel("Returned from setMaskPathKeyframe.");
                 break;
             case "setSelectedOpacity":
                 logToPanel("Calling setSelectedOpacity function...");
