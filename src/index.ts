@@ -196,7 +196,8 @@ server.tool(
       "setEffectPropertyDeep",
       "runScriptFile",
       "getMaskPathInfo",
-      "setMaskPathKeyframe"
+      "setMaskPathKeyframe",
+      "runExtendScript"
     ];
     
     if (!allowedScripts.includes(script)) {
@@ -236,6 +237,56 @@ server.tool(
             text: `Error queuing command: ${String(error)}`
           }
         ],
+        isError: true
+      };
+    }
+  }
+);
+
+// Run arbitrary ExtendScript in After Effects.
+//
+// The typed commands above cannot import footage, add a footage or composition
+// layer, precompose, set a track matte, or save the project, so they cannot
+// build a real project. This tool hands over the full AE scripting API instead
+// of growing a dozen narrow commands that will always lag behind.
+//
+// It executes whatever it is given, in the user's own After Effects, with that
+// application's file access. Same trust model as the Cinema 4D bridge's Python
+// execution: fine for a local, single-user setup, not something to expose to an
+// untrusted caller.
+server.tool(
+  "run-extendscript",
+  "Run arbitrary ExtendScript code (or a .jsx file) inside After Effects. Use this for anything the typed commands cannot do: importing footage, adding footage/composition layers, precomposing, track mattes, saving the project. Returns the value of the last expression.",
+  {
+    code: z.string().optional().describe("ExtendScript source. The value of the last expression is returned. Do not call alert(): a modal dialog freezes the polling panel."),
+    file: z.string().optional().describe("Absolute path to a .jsx file to run instead of `code`."),
+    undoGroup: z.string().optional().describe("Name of the undo group wrapping the execution (default: 'MCP ExtendScript').")
+  },
+  async ({ code, file, undoGroup }) => {
+    if (!code && !file) {
+      return {
+        content: [{ type: "text", text: "Error: provide either `code` or `file`." }],
+        isError: true
+      };
+    }
+
+    try {
+      clearResultsFile();
+      writeCommandFile("runExtendScript", { code, file, undoGroup });
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `ExtendScript queued.\n` +
+                  `Ensure the "MCP Bridge Auto" panel is open in After Effects.\n` +
+                  `Use "get-results" after a moment to read the return value.`
+          }
+        ]
+      };
+    } catch (error) {
+      return {
+        content: [{ type: "text", text: `Error queuing ExtendScript: ${String(error)}` }],
         isError: true
       };
     }
@@ -372,6 +423,11 @@ Available scripts:
 - setLayerExpression: Set an expression for a layer property
 - applyEffect: Apply an effect to a layer
 - applyEffectTemplate: Apply a predefined effect template to a layer
+- runExtendScript: Run arbitrary ExtendScript (see the run-extendscript tool)
+
+For anything the list above does not cover - importing footage, adding footage
+or composition layers, precomposing, track mattes, saving the project - use the
+run-extendscript tool, which exposes the full After Effects scripting API.
 
 Effect Templates:
 - gaussian-blur: Simple Gaussian blur effect
